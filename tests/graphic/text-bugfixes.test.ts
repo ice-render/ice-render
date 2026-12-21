@@ -211,3 +211,37 @@ describe('文本缺陷回归 4：自动尺寸不再把「显式 10×10」当哨�
     expect(text.state.height).toBe(80);
   });
 });
+
+describe('ICEText.setText 同值不置脏（2026-12-20）', () => {
+  it('写入相同文本不改变 dirty / state，写入不同文本才置脏', () => {
+    const ice = makeIce();
+    const text: any = new ICEText({ left: 0, top: 0, width: 60, height: 20, text: '100' });
+    ice.addChild(text);
+    // 模拟已经渲染过：清掉脏标记
+    text.dirty = false;
+    text.paramsDirty = false;
+    ice.dirty = false;
+
+    text.setText('100');
+    expect(text.dirty).toBe(false);
+    expect(text.paramsDirty).toBe(false);
+    expect(ice.dirty).toBe(false);
+
+    text.setText('99');
+    expect(text.dirty).toBe(true);
+    expect(text.paramsDirty).toBe(true);
+    expect(ice.dirty).toBe(true);
+    expect(text.getText()).toBe('99');
+  });
+
+  it('同文本但光标越界时仍会收敛 caretIndex', () => {
+    const ice = makeIce();
+    const text: any = new ICEText({ left: 0, top: 0, width: 60, height: 20, text: 'abc' });
+    ice.addChild(text);
+    text.dirty = false;
+    text.state.caretIndex = 99;
+    text.setText('abc');
+    expect(text.state.caretIndex).toBe(3);
+    expect(text.dirty).toBe(true);
+  });
+});

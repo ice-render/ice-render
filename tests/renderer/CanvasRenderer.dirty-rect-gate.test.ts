@@ -4,9 +4,12 @@
  * 旧行为：场景里只要有任一「不可缓存的 risky 组件」（文本/点集路径/非不透明落墨），
  * 整帧一律回退全量 —— 编辑器里控制面板必然存在，导致局部重绘形同虚设（实测富场景 0 次）。
  *
- * 新契约：
- * - 干净的 risky 组件：仅当盒与本次脏区域相交才回退
- * - 刚变脏的 risky 组件：一律回退（墨迹可能超出几何盒，clip 下无法保证逐像素一致）
+ * 现契约（2026-12-20 起再放宽一层）：
+ * - 干净的 risky 组件：仅当盒与本次脏区域相交才回退；但**带阴影/半透明描边的大块容器**
+ *   若有不透明填充且脏区严格落在它的不透明内核里（离边缘/圆角/阴影带足够远），放行
+ * - 刚变脏的 risky 组件：非文本直接放行（旧盒∪新盒 + pad 已罩住墨迹）；
+ *   文本由 `TEXT_INK_PAD_RATIO` 的墨迹余量罩住后**常规文本也放行**，
+ *   但粗描边（stroke 且 lineWidth>1，斜接尖刺可达数倍线宽）与编辑态仍回退
  * - 干净的已缓存 risky 组件：主画布只是 drawImage 不透明位图，不阻塞
  * - 干净但无上屏快照：无法判定 → 保守回退
  */
@@ -288,7 +291,7 @@ describe('dirty-rect 相交级门控', () => {
     expect(renderer.__collect()).not.toBeNull();
   });
 
-  test('文本的「内容变化」仍一律回退：字形墨迹会超出几何盒（这条是原始实测的来源）', () => {
+  test('文本的「内容变化」放行：文本 pad（0.4em + 余量）已罩住字形墨迹', () => {
     const { ice, renderer } = makeHarness();
     for (let i = 0; i < 24; i++) {
       ice.addChild(opaque(20 + (i % 12) * 40, 20 + Math.floor(i / 12) * 30, i));
@@ -298,6 +301,26 @@ describe('dirty-rect 相交级门控', () => {
     prime(renderer, ice);
 
     label.setState({ text: 'changed' }); // 内容变了 → paramsDirty
+    ice.dirty = true;
+    expect(renderer.__collect()).not.toBeNull();
+  });
+
+  test('粗描边文本（stroke 且 lineWidth>1）的内容变化仍回退：斜接尖刺罩不住', () => {
+    const { ice, renderer } = makeHarness();
+    for (let i = 0; i < 24; i++) {
+      ice.addChild(opaque(20 + (i % 12) * 40, 20 + Math.floor(i / 12) * 30, i));
+    }
+    const label: any = new ICEText({
+      left: 300,
+      top: 300,
+      text: 'MMM',
+      stroke: true,
+      style: { fontSize: 44, fontWeight: 'bold', fillStyle: '#fff', strokeStyle: '#dc2626', lineWidth: 8 },
+    });
+    ice.addChild(label);
+    prime(renderer, ice);
+
+    label.setState({ text: 'A' });
     ice.dirty = true;
     expect(renderer.__collect()).toBeNull();
   });
@@ -331,7 +354,7 @@ describe('dirty-rect 相交级门控', () => {
     expect(renderer.__collect()).not.toBeNull();
   });
 
-  test('平移不变的文本必须命中缓存才放行（字形墨迹会超出几何盒）', () => {
+  test('编辑态文本仍回退；非编辑态文本（含平移）由文本 pad 罩住后放行', () => {
     const { ice, renderer } = makeHarness();
     for (let i = 0; i < 24; i++) {
       ice.addChild(opaque(20 + (i % 12) * 40, 20 + Math.floor(i / 12) * 30, i));
@@ -348,7 +371,7 @@ describe('dirty-rect 相交级门控', () => {
     box.addChild(label);
     ice.addChild(box);
 
-    // ① 未走缓存（编辑态）→ 平移不变也要回退
+    // ① 编辑态（带光标 / 选区）→ 保守回退
     label.setState({ editing: true });
     prime(renderer, ice);
     expect(renderer.cache.isCachable(label)).toBe(false);
@@ -356,13 +379,47 @@ describe('dirty-rect 相交级门控', () => {
     ice.dirty = true;
     expect(renderer.__collect()).toBeNull();
 
-    // ② 回到非编辑态并被缓存 → 放行（主画布只是 drawImage 平移贴回）
+    // ② 非编辑态：文本 pad 罩住墨迹 → 放行（是否命中离屏缓存不再影响门控）
     label.setState({ editing: false });
     prime(renderer, ice);
-    expect(renderer.cache.has(label)).toBe(true);
     box.setState({ left: 340 });
     ice.dirty = true;
     expect(renderer.__collect()).not.toBeNull();
+  });
+
+  test('带阴影的大块不透明容器：脏区落在不透明内核里 → 放行；碰到边缘带 → 回退', () => {
+    const { ice, renderer } = makeHarness();
+    // 占满画布的「卡片」：不透明填充 + 阴影（isOpaqueDrawing 因 shadow 判成 risky，且不可缓存）
+    const panel = new ICERect({
+      left: 20,
+      top: 20,
+      width: 760,
+      height: 560,
+      style: { fillStyle: '#ffffff', strokeStyle: '#111827', lineWidth: 1, shadowBlur: 6 },
+    });
+    ice.addChild(panel);
+    // 足够多的「不透明小方块」把脏占比压到 20% 以下
+    for (let i = 0; i < 24; i++) {
+      ice.addChild(opaque(40 + (i % 12) * 40, 40 + Math.floor(i / 12) * 30, i + 1));
+    }
+    const mover = opaque(400, 300, 99);
+    ice.addChild(mover);
+    prime(renderer, ice);
+    // 清掉离屏缓存 → 面板走「干净、不可用缓存」的 risky 分支（gallery 里的 panel 正是这种）
+    renderer.cache.clear();
+    expect(renderer.cache.has(panel)).toBe(false);
+
+    // ① 脏区在面板内核深处（离边 20px 以上）→ 面板不阻塞
+    mover.setState({ left: 410 });
+    ice.dirty = true;
+    expect(renderer.__collect()).not.toBeNull();
+
+    // ② 脏区贴着面板边缘（落在 pad + 圆角 + 2px 的边带里）→ 面板仍按 risky 回退
+    prime(renderer, ice);
+    renderer.cache.clear();
+    mover.setState({ left: 22, top: 22 });
+    ice.dirty = true;
+    expect(renderer.__collect()).toBeNull();
   });
 
   test('干净且已缓存的连线与脏区相交 → 不阻塞（编辑器里最常见的阻塞源）', () => {

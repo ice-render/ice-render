@@ -7,6 +7,44 @@
 
 > 下一个版本发布前，改动在这里累积。
 
+## [4.3.2] - 2026-12-21
+
+### 性能 / 修复：脏矩形局部重绘的两类「永远回退全量」根因
+
+背景：`ice-web-components` 的 `qa:perf` 里 `gallery` 帧中位长期停在 **66.6ms**（预算被按现状钉在 90ms），
+文档里记的根因是「视口外脏组件不该触发整页重绘」。2026-12-20 实测定性出**三处**叠加：
+
+1. **文本 pad 不足 + 脏文本一律回退**：`ICEText` 的几何盒取自 `measureText` 的
+   `actualBoundingBoxAscent/Descent + advance 宽`，但实际落墨按 `textBaseline`（默认 `bottom`）、
+   `lineHeight` 与斜体/描边摆放，ink 会超出几何盒（48px Arial bold `WWWWWW` 顶边超 5px；
+   44px + lw8 的 `MMM` 因默认 miter 斜接尖刺超 31px）。旧口径因此让**所有脏文本**回退全量。
+   现给 `stylePaintPad` 增加文本墨迹余量 `TEXT_INK_PAD_RATIO = 0.4`（按字号）+ 2px；
+   门控对**常规文本**（`stroke` 且 `lineWidth ≤ 1`、非编辑态）的脏帧放行局部重绘；
+   粗描边文本（miter 尖刺罩不住）与编辑态（光标/选区）仍保守回退。
+   ⚠️ 离屏位图 / 快照盒随之变大（文本都带字号比例余量）—— 这是保证「clip 切不到 ink」的必要成本。
+2. **干净「带阴影的大块不透明容器」永远阻塞**：卡片 / 面板（`fill` 不透明 + `shadowBlur`）被
+   `isOpaqueDrawing` 判为 risky 且容器不进离屏缓存；它的盒子占满整页、与任何小脏区都相交 →
+   `__riskyIntersectsRegions` 永远返回 true，任何动画帧只能整页重绘（gallery 的 `panel` 1352×5285 正是）。
+   新增 `isInteriorSafeForClip(state)` 与 `CanvasRenderer.__cleanInteriorContains`：若组件有**不透明填充**、
+   无滤镜 / 全局透明度 / 非 source-over 合成，且所有相交脏区都严格落在「快照盒内缩 pad + 圆角 + 2px」
+   的不透明内核里（clip 边界切不到边缘 AA / 描边 / 圆角 / 阴影带），则放行；
+   脏区碰到边带仍回退（像素回归覆盖）。
+3. **`ICEText.setText` 同值也置脏**：倒计时 / 实时读数按帧调用 `setText` 时，文案没变也会
+   `setState` → 每帧 dirty。现在同值（且 caretIndex 不变）直接返回，不置脏。
+
+实测（`ice-web-components` gallery，补齐上游 `ICELabel`/`ICEFormItem` 的宽度拉锯修复后）：
+帧中位 **66.6ms → 16.7ms**，`qa:perf` 的 gallery 预算从 90ms 收回 **20ms**。
+
+- 测试：`tests/renderer/CanvasRenderer.dirty-rect-gate.test.ts` 更新/新增 5 条（文本内容变化放行 /
+  粗描边回退 / 编辑态回退 / 带阴影容器的内核 vs 边带）；`tests/renderer/dirty-rect-util.test.ts`
+  补 `TEXT_INK_PAD_RATIO` 与 `isInteriorSafeForClip` 用例；`tests/graphic/text-bugfixes.test.ts`
+  补 `setText` 同值不置脏；`e2e/visual/dirty-rect-pixel.spec.ts` 断言文本内容变化走局部重绘、
+  新增 `?opaque=1&panel=1` 像素场景。全量单测 **176 套 / 1483 条**通过；像素 e2e 12 条全过。
+
+### 修复
+
+- `ICEText.setText(text)`：文本与 caretIndex 都没变时不再 `setState`（避免高频同值写入把页面拖成持续重绘）。
+
 ## [4.3.1] - 2026-09-26
 
 ### 新增

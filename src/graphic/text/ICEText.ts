@@ -360,6 +360,11 @@ class ICEText extends ICEComponent {
    */
   public setText(text: string): this {
     const caret = Math.max(0, Math.min(this.state.caretIndex, text.length));
+    // 同值写入不置脏：高频刷新（倒计时、实时读数）按帧调用 setText 时，文字没变就不该重画。
+    // 2026-12-20 实测：倒计时每秒只变一次，但旧实现每帧 setState → 每帧 dirty → 整页回退全量（gallery 66ms/帧）。
+    if (this.state.text === text && this.state.caretIndex === caret) {
+      return this;
+    }
     this.setState({ text, caretIndex: caret });
     return this;
   }

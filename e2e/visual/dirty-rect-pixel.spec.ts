@@ -58,13 +58,18 @@ test('全不透明场景：局部重绘真正执行且逐像素一致', async ({
   console.log(`  ${stepResults.join('  ')}`);
 });
 
-test('含文本的全不透明场景：文本离屏缓存后局部重绘且逐像素一致', async ({ page }) => {
-  const { stepResults, collectOk } = await runSteps(
+test('含文本的全不透明场景：文本内容变化也走局部重绘且逐像素一致', async ({ page }) => {
+  const { stepResults, collectOk, perStep } = await runSteps(
     page,
     '/e2e/visual/fixtures/dirty-rect-compare.html?opaque=1&text=1',
     true
   );
-  console.log(`[dirty-rect-pixel:text] 10 步全部一致；局部重绘执行=${collectOk} 次`);
+  // 2026-12-20：文本 pad（TEXT_INK_PAD_RATIO=0.4 + 余量）罩住字形墨迹后，step 4
+  // 「文本内容变化」不再回退全量 —— 这里钉住它确实走局部重绘（去掉文本 pad 会回退 → 红）。
+  expect(perStep[4], '文本内容变化应走局部重绘').toBeGreaterThan(0);
+  console.log(
+    `[dirty-rect-pixel:text] 10 步全部一致；局部重绘执行=${collectOk} 次；perStep=${JSON.stringify(perStep)}`
+  );
   console.log(`  ${stepResults.join('  ')}`);
 });
 
@@ -163,6 +168,20 @@ test('拖动内含文本的分组（仅位置变化的已缓存 risky 组件）�
  * 在「连线也能走离屏缓存」之前，这条会稳定把整帧顶成全量重绘（编辑器里就是这样：
  * 拖动实体 22/22 帧全部回退）。这里断言第 1 步（拖动叶子）确实走了局部重绘，且像素仍一致。
  */
+test('带阴影的大块不透明容器（干净、不可缓存）不阻塞内部脏区：局部重绘且逐像素一致', async ({ page }) => {
+  const { stepResults, collectOk, perStep } = await runSteps(
+    page,
+    '/e2e/visual/fixtures/dirty-rect-compare.html?opaque=1&panel=1',
+    true
+  );
+  // 卡片/面板这类带阴影的干净大容器占满画布：它的矩形与任何小脏区都相交，旧口径会
+  // 永远命中 risky 门 → 该场景一次局部重绘都没有。放行「不透明内核」后 step 1 应走局部。
+  expect(perStep[1], '面板内核里的拖动应走局部重绘').toBeGreaterThan(0);
+  console.log(
+    `[dirty-rect-pixel:panel] 10 步全部一致；局部重绘执行=${collectOk} 次；perStep=${JSON.stringify(perStep)}`
+  );
+});
+
 test('场景里有横跨的连线（连线走离屏缓存后）：局部重绘执行且逐像素一致', async ({ page }) => {
   const { stepResults, collectOk, perStep } = await runSteps(
     page,
