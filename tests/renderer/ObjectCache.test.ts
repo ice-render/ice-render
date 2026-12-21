@@ -221,7 +221,9 @@ describe('ObjectCache 组件级离屏缓存', () => {
     // 契约变更（2026-09-11）：不再依赖 ctx.scale(dpr,dpr) —— 那一句会被 renderTo() 内部的
     // setTransform() 整条覆盖，本来就是死代码。现在缩放直接编码进 base 矩阵。
     expect(offCtx.scale).not.toHaveBeenCalled();
-    expect(c.lastBase).toEqual([1, 0, 0, 1, 3, 3]);
+    // 文本 state（text: 'hello'，fontSize: 12）：pad = PAD_AA(2) + ceil(12*0.4)+2 = 9
+    // 世界盒从 (0,0) 起 → dx = floor(-9) - 1 = -10 → base 平移 = 0 - (-10) = 10
+    expect(c.lastBase).toEqual([1, 0, 0, 1, 10, 10]);
     expect(drawImages.length).toBe(1);
 
     // 位图内容未变、组件未脏 → 只贴图
@@ -291,17 +293,18 @@ describe('ObjectCache 组件级离屏缓存', () => {
     const c: any = new FakeComponent();
     cache.render(c);
 
-    // PAD_AA=2，世界盒 [0,0,100,30] → paint 盒 [-2,-2,102,32]
-    // rs=1 / ox=oy=0 → dx = floor(-2) - 1 = -3；位图 = ceil(102)-(-3)+1 = 106 x 36
+    // 文本 state（text: 'hello'，fontSize: 12）：pad = PAD_AA(2) + ceil(4.8)+2 = 9
+    // 世界盒 [0,0,100,30] → paint 盒 [-9,-9,109,39]
+    // rs=1 / ox=oy=0 → dx = floor(-9) - 1 = -10；位图 = ceil(109)-(-10)+1 = 120 x 50
     const [img, x, y, w, h] = drawImages[0];
     expect(img.offscreen).toBe(true);
-    expect(x).toBe(-3);
-    expect(y).toBe(-3);
+    expect(x).toBe(-10);
+    expect(y).toBe(-10);
     // 1:1 贴回：不传目标宽高（传了就是在重采样）
     expect(w).toBeUndefined();
     expect(h).toBeUndefined();
-    expect(img.width).toBe(106);
-    expect(img.height).toBe(36);
+    expect(img.width).toBe(120);
+    expect(img.height).toBe(50);
   });
 
   it('封闭 dot-path 可缓存；连线类改为「按面积上限」决定（契约变更）', () => {

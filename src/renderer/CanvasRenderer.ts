@@ -13,6 +13,7 @@ import { flattenTree, zIndexOf } from '../util/data-util';
 import root from '../cross-platform/root';
 import {
   stylePaintPad,
+  isInteriorSafeForClip,
   unionBoxes,
   intersects,
   emptyBox,
@@ -1088,28 +1089,78 @@ class CanvasRenderer extends ICEEventTarget {
       // 泛化到全部 risky 类别过于保守 —— 编辑器里拖动实体时关系连线会重新布线、每帧都变脏，
       // 局部重绘因此 100% 失效。）
       if (c.dirty) {
-        if (!this.__isText(c)) {
-          continue;
+        // 2026-12-20：**常规脏文本放行局部重绘**。此前文本一律回退（甚至平移也要命中离屏缓存），
+        // 因为字形墨迹可能超出几何盒；现在 `stylePaintPad` 给文本加了字号比例墨迹余量
+        // （`TEXT_INK_PAD_RATIO = 0.4` + 余量），脏盒的 old∪new（含该 pad）已罩住 ink，
+        // clip 切不到字形 —— 与「非文本 risky」同一口径。
+        //
+        // ⚠️ 例外：**粗描边文本（stroke 且 lineWidth > 1）仍回退**。canvas 的 `strokeText` 默认
+        // lineJoin=miter，尖角（A / M / W）的斜接尖刺可达数倍线宽（实测 44px + lw8 的 `MMM`
+        // 墨迹比盒高 31px，字号比例 pad 罩不住）；有描边的文本本身也少见，保守回退不吃性能。
+        // 默认 lw=1 的文本（含全部普通文本）由文本 pad 覆盖，走局部重绘。
+        if (this.__isText(c)) {
+          const lw = Number(c.state && c.state.style && c.state.style.lineWidth) || 0;
+          if (c.state && c.state.stroke && lw > 1) return true;
+          // 编辑态带光标 / 选区，墨迹范围随光标位置变且不在文本 pad 口径内 —— 保守回退。
+          if (c.state && c.state.editing) return true;
         }
-        // 文本：只有「仅位置变化（paramsDirty 为 false，即祖先平移）+ 已缓存」才放行 ——
-        // 此时主画布只是把位图平移贴回；内容/几何一变，字形墨迹仍可能超出几何盒（缓存位图同样受
-        // 盒子限制，超出的部分一样会被裁掉），必须回退。
-        // 注意读的是收集阶段拍的快照：`__freshBox()` 会清掉 `paramsDirty`。
-        if (!c.__paramsDirtyAtCollect && this.cache.isCachable(c) && this.cache.has(c)) {
-          continue;
-        }
-        return true;
+        continue;
       }
       // 干净的已缓存组件：主画布只是 drawImage 不透明位图，clip 不影响 → 不阻塞
       if (this.cache.isCachable(c) && this.cache.has(c)) continue;
 
       if (slot < 0) slot = this.__snapSlotOf(c);
       if (slot < 0) return true; // 干净但无快照：没有可信盒子 → 保守回退
+      let hit = false;
       for (let k = 0; k < regions.length; k++) {
-        if (this.__snapIntersects(slot, regions[k])) return true;
+        if (this.__snapIntersects(slot, regions[k])) {
+          hit = true;
+          break;
+        }
       }
+      if (!hit) continue;
+      // 大块干净「带阴影 / 半透明描边」的背景容器（卡片、面板）：只要所有与它相交的脏区
+      // 都严格落在它的**不透明内核**里（离边缘 / 圆角 / 阴影影响带足够远），clip 边界
+      // 切不到它的边缘与阴影，盒内就是同一种不透明填充 —— 放行局部重绘。
+      // 不这么做的话，像 gallery 那种占满整页的 panel 的矩形与任何小脏区都相交，
+      // 会永远命中这条 risky 门 → 任何动画都只能整页 66ms 重绘。
+      if (this.__cleanInteriorContains(c, slot, regions)) continue;
+      return true;
     }
     return false;
+  }
+
+  /**
+   * 干净的 risky 组件是否「盒内不透明内核」完全包住本次相交的脏区。
+   *
+   * 判据（全部满足才放行；任何一条不满足都回原口径回退全量）：
+   * - 不是文本 / 点集路径（字形与折线的墨迹铺满盒内，不像纯色填充那样内部均匀）；
+   * - `isInteriorSafeForClip(state)`（不透明填充、无滤镜 / 全局透明度 / 非 source-over）；
+   * - 脏区完全落在快照盒内缩 `pad + 圆角半径 + 2px` 之后的内核里。
+   * `pad` 已经含描边线宽与阴影外扩量，内缩它能把边缘 AA、描边、圆角与模糊带都排除在内核之外。
+   */
+  private __cleanInteriorContains(c: any, slot: number, regions: number[][]): boolean {
+    if (this.__isText(c) || this.__isDotPath(c)) return false;
+    const state = c.state;
+    if (!isInteriorSafeForClip(state)) return false;
+    const style = state.style || {};
+    const pad = stylePaintPad(state, this.__renderViewport().scale);
+    const radius = Math.max(Number(style.radius) || 0, Number(state.radius) || 0, Number(style.borderRadius) || 0);
+    const inset = pad + Math.ceil(radius) + 2;
+    const box = this.__snapCopy(slot);
+    const x0 = box[0] + inset;
+    const y0 = box[1] + inset;
+    const x1 = box[2] - inset;
+    const y1 = box[3] - inset;
+    if (x0 >= x1 || y0 >= y1) return false;
+    let any = false;
+    for (let k = 0; k < regions.length; k++) {
+      if (!this.__snapIntersects(slot, regions[k])) continue;
+      any = true;
+      const r = regions[k];
+      if (r[0] < x0 || r[1] < y0 || r[2] > x1 || r[3] > y1) return false;
+    }
+    return any;
   }
 
   private __renderDirtyRect(plan: { regions: number[][]; renderRegions: number[][]; bounding: number[] }) {

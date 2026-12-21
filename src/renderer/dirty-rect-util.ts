@@ -13,6 +13,20 @@ import { resolveTextDecorations } from '../graphic/text/text-style';
 export const PAD_AA = 2;
 
 /**
+ * 文本墨迹余量（**字号比例**）。
+ *
+ * 为什么文本需要单独一圈比 AA 余量大得多的 pad：`ICEText` 的几何盒取自
+ * `measureText().actualBoundingBoxAscent/Descent + m.width`（字形墨迹 / advance 宽），
+ * 但真正落墨按 `textBaseline`（默认 `bottom`）与 `lineHeight` 摆放，且斜体 / 粗描边 /
+ * 某些字体的左/右悬挑会让**实际 ink 超出几何盒若干像素**（2026-12-20 实测：48px Arial bold
+ * 的 `WWWWWW` 墨迹顶部比盒顶高约 5px，旧 pad 4px 仍差 1px → 脏矩形复现 224 字节差异）。
+ * 历史做法是「刚变脏的文本一律回退全量」；有了这圈字号比例的余量，old∪new 脏盒才真正罩住
+ * 文本墨迹，局部重绘才敢放行（见 `CanvasRenderer.__riskyIntersectsRegions`）。
+ * 0.4em 对 14px 小字约 6px、48px 约 20px，相对脏矩形面积仍是零头。
+ */
+export const TEXT_INK_PAD_RATIO = 0.4;
+
+/**
  * 命中预筛的包围盒容差（px）。
  *
  * 命中的第一道筛子用「渲染快照的世界盒」做 O(1) 拒绝；快照盒本身已含 paint pad
@@ -106,9 +120,17 @@ export function stylePaintPad(state: any, scale: number = 1): number {
 
   // 文本装饰线：下划线画在**基线下方**（0.12em + 半个线宽），会溢出「贴合字形墨迹」的几何盒。
   // 不把这段算进落墨盒，脏矩形会把它裁掉半截、离屏位图也会切掉 —— 表现为「下划线时有时无」。
+  const textLike = typeof state.text === 'string';
+  const fontSize = Number(style.fontSize) || 0;
   if (resolveTextDecorations(style.textDecoration).indexOf('underline') >= 0) {
-    const fontSize = Number(style.fontSize) || 0;
     pad += Math.ceil(fontSize * 0.2);
+  }
+  // 文本字形本身的墨迹余量（含斜体悬挑 / textBaseline bottom 的 em 盒偏差）：
+  // 没有这圈余量，脏矩形 / 离屏位图都会切到字形边缘（见 TEXT_INK_PAD_RATIO 的注释）。
+  if (textLike && fontSize > 0) {
+    // +2 是给「字形墨迹 + 粗描边斜接（miter）」再留一档余量（实测最坏档：12px 字 + 32px 描边
+    // 仍比 lw + 0.4em + PAD_AA 多 1px；加这一档后 41 ≥ 40）。
+    pad += Math.ceil(fontSize * TEXT_INK_PAD_RATIO) + 2;
   }
   return pad;
 }
@@ -353,6 +375,30 @@ export function mapBoxToRender(
   o[2] = Math.ceil(box[2] * viewport.scale + viewport.tx);
   o[3] = Math.ceil(box[3] * viewport.scale + viewport.ty);
   return o;
+}
+
+/**
+ * 组件是否具备「光标/脏区完全落在盒内时，clip 重绘与全量逐像素一致」的**不透明内核**。
+ *
+ * 适用对象是**带阴影 / 半透明描边的大块背景容器**（卡片、面板）：`isOpaqueDrawing` 因为
+ * `shadow` 会把它判成 risky（历史口径）。但只要有**不透明填充**、没有滤镜 / 全局透明度 /
+ * 非 source-over 合成，那么盒内（离边缘/圆角足够远、不在阴影与描边影响带里）的像素
+ * 就是同一种填充色：clip 在此处重画与全量逐像素一致。条件不满足返回 false（保持保守回退）。
+ */
+export function isInteriorSafeForClip(state: any): boolean {
+  if (!state || state.fill === false) return false;
+  if (state.opacity !== undefined && state.opacity !== 1) return false;
+  const style = state.style || {};
+  if (style.globalAlpha !== undefined && style.globalAlpha !== 1) return false;
+  if (style.globalCompositeOperation && style.globalCompositeOperation !== 'source-over') return false;
+  if (style.filter && style.filter !== 'none') return false;
+  const v = style.fillStyle;
+  if (typeof v === 'string') {
+    const a = colorAlpha(v);
+    if (a === null || a < 1) return false;
+  }
+  // 非字符串（语义化 token / 渐变对象）沿用 isOpaqueDrawing 的既有约定：视为不透明
+  return true;
 }
 
 /**

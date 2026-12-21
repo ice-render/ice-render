@@ -111,15 +111,15 @@ describe('离屏缓存的像素保真契约', () => {
     const c: any = new FakeText();
     h.cache.render(c);
 
-    // 世界盒 [0,0,100,30]，PAD_AA=2 → paint 盒 [-2,-2,102,32]
-    // dx = floor(-2*0.386 + 0) - 1 = -2；pw = ceil(102*0.386) - dx + 1 = 40 + 2 + 1 = 43
-    expect(h.created[0].width).toBe(43);
+    // 世界盒 [0,0,100,30]，文本 pad = PAD_AA(2) + ceil(12*0.4)+2 = 9 → paint 盒 [-9,-9,109,39]
+    // dx = floor(-9*0.386 + 0) - 1 = -4 - 1 = -5；pw = ceil(109*0.386) - dx + 1 = 43 + 5 + 1 = 49
+    expect(h.created[0].width).toBe(49);
     const base = c.lastBase;
     expect(close(base[0], 0.386)).toBe(true);
     expect(close(base[3], 0.386)).toBe(true);
-    // ox - dx = 0 - (-2) = 2
-    expect(close(base[4], 2)).toBe(true);
-    expect(close(base[5], 2)).toBe(true);
+    // ox - dx = 0 - (-5) = 5
+    expect(close(base[4], 5)).toBe(true);
+    expect(close(base[5], 5)).toBe(true);
     // 位图内部不再依赖 ctx.scale（旧实现在这里调 scale，但会被 setTransform 覆盖）
     expect(h.created[0].width).toBeGreaterThan(0);
   });

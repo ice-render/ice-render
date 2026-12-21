@@ -4,7 +4,9 @@
  */
 import {
   PAD_AA,
+  TEXT_INK_PAD_RATIO,
   stylePaintPad,
+  isInteriorSafeForClip,
   unionBoxes,
   intersects,
   isFiniteBox,
@@ -384,5 +386,49 @@ describe('regionsAreaRatio', () => {
 
   test('画布尺寸为 0 时返回 1（保守回退）', () => {
     expect(regionsAreaRatio([[0, 0, 10, 10]], 0, 0)).toBe(1);
+  });
+});
+
+describe('文本墨迹 pad（TEXT_INK_PAD_RATIO）', () => {
+  test('带 text 的 state 额外获得字号比例 + 2px 余量；非文本不受影响', () => {
+    const fs = 20;
+    const textPad = stylePaintPad({ text: 'hi', style: { fontSize: fs, lineWidth: 1 } });
+    expect(textPad).toBe(PAD_AA + 1 + Math.ceil(fs * TEXT_INK_PAD_RATIO) + 2);
+    // 同一份 style，只是没有 text 字段 → 不加文本墨迹余量
+    expect(stylePaintPad({ style: { fontSize: fs, lineWidth: 1 } })).toBe(PAD_AA + 1);
+  });
+
+  test('文本 pad 随字号线性增长（14px 约 6+2，48px 约 20+2）', () => {
+    expect(stylePaintPad({ text: 'a', style: { fontSize: 14 } }) - stylePaintPad({ style: {} })).toBe(
+      Math.ceil(14 * TEXT_INK_PAD_RATIO) + 2
+    );
+    expect(stylePaintPad({ text: 'a', style: { fontSize: 48 } }) - stylePaintPad({ style: {} })).toBe(
+      Math.ceil(48 * TEXT_INK_PAD_RATIO) + 2
+    );
+  });
+
+  test('粗描边 / 阴影 / 滤镜与文本余量叠加（不是互相替代）', () => {
+    const base = { text: 'MMM', style: { fontSize: 44, lineWidth: 8, shadowBlur: 6 } };
+    expect(stylePaintPad(base)).toBe(PAD_AA + 8 + 6 + Math.ceil(44 * TEXT_INK_PAD_RATIO) + 2);
+  });
+});
+
+describe('isInteriorSafeForClip（干净大容器的「不透明内核」判据）', () => {
+  test('不透明填充 + 阴影 / 粗描边 → 安全（阴影只影响边缘带）', () => {
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: '#ffffff', shadowBlur: 6 } })).toBe(true);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: { $token: 'surface' } } })).toBe(true);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: 'rgba(255,255,255,1)' } })).toBe(true);
+  });
+
+  test('无填充 / 半透明填充 / 非不透明画法 → 不安全', () => {
+    expect(isInteriorSafeForClip({ fill: false, style: { fillStyle: '#fff' } })).toBe(false);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: 'rgba(255,255,255,0.5)' } })).toBe(false);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: 'transparent' } })).toBe(false);
+    expect(isInteriorSafeForClip({ fill: true, opacity: 0.8, style: { fillStyle: '#fff' } })).toBe(false);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: '#fff', globalAlpha: 0.5 } })).toBe(false);
+    expect(
+      isInteriorSafeForClip({ fill: true, style: { fillStyle: '#fff', globalCompositeOperation: 'multiply' } })
+    ).toBe(false);
+    expect(isInteriorSafeForClip({ fill: true, style: { fillStyle: '#fff', filter: 'blur(4px)' } })).toBe(false);
   });
 });
